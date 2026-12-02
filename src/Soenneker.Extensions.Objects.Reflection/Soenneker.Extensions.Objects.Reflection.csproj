@@ -46,7 +46,7 @@
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Soenneker.Extensions.Enumerable.String" Version="11.0.1533" />
-        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2812" />
+        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2813" />
         <PackageReference Include="Soenneker.Extensions.String" Version="11.0.831" />
         <PackageReference Include="Soenneker.Utils.PooledStringBuilders" Version="11.0.47" />
     </ItemGroup>
