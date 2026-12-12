@@ -217,17 +217,17 @@ public static partial class ObjectReflectionExtension
 
         Type objectType = obj.GetType();
         PropertyInfo[] properties = GetReadablePublicProperties(objectType);
-        var nullProperties = new List<string>(properties.Length);
+        List<string>? nullProperties = null;
 
         foreach (PropertyInfo property in properties)
         {
             if (property.GetValue(obj) is null)
             {
-                nullProperties.Add($"{property.Name} (Type: {property.PropertyType.Name})");
+                (nullProperties ??= []).Add($"{property.Name} (Type: {property.PropertyType.Name})");
             }
         }
 
-        if (nullProperties.Count > 0)
+        if (nullProperties is not null)
         {
             string nullPropertiesString = nullProperties.ToCommaSeparatedString(true);
             logger.LogInformation("LogNullProperties: Type ({parentType}), Null properties: {nullPropertiesString}", objectType.FullName, nullPropertiesString);
@@ -257,10 +257,10 @@ public static partial class ObjectReflectionExtension
 
         Type objectType = obj.GetType();
 
-        Dictionary<string, object?> nullPropertiesTree = GetNullPropertiesTree(obj, objectType,
+        Dictionary<string, object?>? nullPropertiesTree = GetNullPropertiesTree(obj, objectType,
             new HashSet<object>(ReferenceEqualityComparer.Instance));
 
-        if (nullPropertiesTree.Count > 0)
+        if (nullPropertiesTree is not null)
         {
             string? jsonString = JsonUtil.Serialize(nullPropertiesTree, LibraryJsonContext.Get<Dictionary<string, object?>>());
             logger.LogInformation("LogNullPropertiesAsJson: Type ({objectType}), Null properties tree: {jsonString}", objectType.FullName, jsonString);
@@ -272,14 +272,13 @@ public static partial class ObjectReflectionExtension
     }
 
     [RequiresUnreferencedCode("Inspects properties of runtime types that cannot be statically analyzed. Preserve the reflected properties when trimming.")]
-    private static Dictionary<string, object?> GetNullPropertiesTree(object obj, Type objectType, HashSet<object> visited)
+    private static Dictionary<string, object?>? GetNullPropertiesTree(object obj, Type objectType, HashSet<object> visited)
     {
-        // Pre-allocate dictionary capacity based on property count
-        PropertyInfo[] properties = GetReadablePublicProperties(objectType);
-        var tree = new Dictionary<string, object?>(properties.Length);
-
         if (!visited.Add(obj))
-            return tree; // prevent cycles
+            return null;
+
+        PropertyInfo[] properties = GetReadablePublicProperties(objectType);
+        Dictionary<string, object?>? tree = null;
 
         // Don't descend into most framework types (except we still handle IEnumerable separately below)
         // This avoids spelunking into things like List<T> internals via properties.
@@ -302,19 +301,19 @@ public static partial class ObjectReflectionExtension
 
             if (value is null)
             {
-                tree[prop.Name] = null;
+                (tree ??= [])[prop.Name] = null;
                 continue;
             }
 
             // 1) Collections FIRST (excluding string)
             if (value is IEnumerable enumerable && value is not string)
             {
-                var list = new List<object?>();
+                List<object?>? list = null;
                 foreach (object? item in enumerable)
                 {
                     if (item is null)
                     {
-                        list.Add(null);
+                        (list ??= []).Add(null);
                         continue;
                     }
 
@@ -326,13 +325,13 @@ public static partial class ObjectReflectionExtension
                         continue;
                     }
 
-                    Dictionary<string, object?> itemTree = GetNullPropertiesTree(item, itemType, visited);
-                    if (itemTree.Count > 0)
-                        list.Add(itemTree);
+                    Dictionary<string, object?>? itemTree = GetNullPropertiesTree(item, itemType, visited);
+                    if (itemTree is not null)
+                        (list ??= []).Add(itemTree);
                 }
 
-                if (list.Count > 0)
-                    tree[prop.Name] = list;
+                if (list is not null)
+                    (tree ??= [])[prop.Name] = list;
 
                 continue;
             }
@@ -346,9 +345,9 @@ public static partial class ObjectReflectionExtension
                 if (IsFrameworkLeaf(valueType))
                     continue;
 
-                Dictionary<string, object?> sub = GetNullPropertiesTree(value, valueType, visited);
-                if (sub.Count > 0)
-                    tree[prop.Name] = sub;
+                Dictionary<string, object?>? sub = GetNullPropertiesTree(value, valueType, visited);
+                if (sub is not null)
+                    (tree ??= [])[prop.Name] = sub;
 
                 continue;
             }
