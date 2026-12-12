@@ -45,7 +45,7 @@
         <None Include="..\..\icon.png" Pack="true" PackagePath="\" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Extensions.Enumerable.String" Version="11.0.1553" />
+        <PackageReference Include="Soenneker.Extensions.Enumerable.String" Version="11.0.1554" />
         <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2840" />
         <PackageReference Include="Soenneker.Extensions.String" Version="11.0.844" />
         <PackageReference Include="Soenneker.Utils.PooledStringBuilders" Version="11.0.50" />
