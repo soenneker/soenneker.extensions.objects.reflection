@@ -23,6 +23,7 @@ namespace Soenneker.Extensions.Objects.Reflection;
 public static partial class ObjectReflectionExtension
 {
     private static readonly ConcurrentDictionary<Type, (PropertyInfo[] Props, string[] Names)> _declaredPropCache = new();
+    private static readonly ConcurrentDictionary<Type, (PropertyInfo Property, string Name, string LowerName)[]> _queryNames = new();
     private static readonly ConcurrentDictionary<Type, PropertyInfo[]> _publicPropCache = new();
     private static readonly ConcurrentDictionary<Type, QueryProperty[]> _queryPropertyCache = new();
 
@@ -72,7 +73,17 @@ public static partial class ObjectReflectionExtension
             return string.Empty;
 
         Type type = obj.GetType();
-        PropertyInfo[] props = GetReadablePublicProperties(type);
+        var props = _queryNames.GetOrAdd(type, static t =>
+        {
+            PropertyInfo[] properties = GetReadablePublicProperties(t);
+            var names = new (PropertyInfo, string, string)[properties.Length];
+            for (int i = 0; i < properties.Length; i++)
+            {
+                string name = properties[i].Name.ToEscaped();
+                names[i] = (properties[i], name, name.ToLowerInvariantFast());
+            }
+            return names;
+        });
 
         using var sb = new PooledStringBuilder();
 
@@ -80,19 +91,15 @@ public static partial class ObjectReflectionExtension
 
         for (var i = 0; i < props.Length; i++)
         {
-            PropertyInfo p = props[i];
-            object? val = p.GetValue(obj);
+            ref readonly var property = ref props[i];
+            object? val = property.Property.GetValue(obj);
             if (val is null)
                 continue;
 
             sb.Append(any ? '&' : '?');
             any = true;
 
-            string name = p.Name.ToEscaped();
-            if (loweredPropertyNames)
-                name = name.ToLowerInvariantFast(); // already your fast path
-
-            sb.Append(name);
+            sb.Append(loweredPropertyNames ? property.LowerName : property.Name);
             sb.Append('=');
             sb.Append(val.ToString()
                          .ToEscaped());

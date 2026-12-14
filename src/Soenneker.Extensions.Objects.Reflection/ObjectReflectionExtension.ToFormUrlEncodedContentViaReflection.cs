@@ -33,25 +33,11 @@ public static partial class ObjectReflectionExtension
         // Cache properties and names
         (PropertyInfo[] props, string[] names) = _formUrlEncodedPropCache.GetOrAdd(type, static t =>
         {
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public;
-            PropertyInfo[] raw = t.GetProperties(flags);
-
-            // Filter to readable, non-indexer properties - avoid intermediate list allocation
-            var filtered = new List<PropertyInfo>(raw.Length);
-            for (var i = 0; i < raw.Length; i++)
+            PropertyInfo[] propsArray = GetReadablePublicProperties(t);
+            var nameArr = new string[propsArray.Length];
+            for (int i = 0; i < propsArray.Length; i++)
             {
-                PropertyInfo prop = raw[i];
-                if (prop.CanRead && prop.GetIndexParameters().Length == 0)
-                    filtered.Add(prop);
-            }
-
-            int count = filtered.Count;
-            var propsArray = new PropertyInfo[count];
-            var nameArr = new string[count];
-            for (var i = 0; i < count; i++)
-            {
-                PropertyInfo prop = filtered[i];
-                propsArray[i] = prop;
+                PropertyInfo prop = propsArray[i];
                 nameArr[i] = prop.GetCustomAttribute<JsonPropertyNameAttribute>(false)?.Name ?? prop.Name;
             }
 
