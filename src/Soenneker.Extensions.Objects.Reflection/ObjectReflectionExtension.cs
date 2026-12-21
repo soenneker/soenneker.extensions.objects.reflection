@@ -137,7 +137,18 @@ public static partial class ObjectReflectionExtension
             queryBuilder.Append(queryBuilder.Length == 0 ? '?' : '&');
             queryBuilder.Append(property.Name);
             queryBuilder.Append('=');
-            queryBuilder.Append(FormatQueryValue(raw));
+
+            // Invariant integers and D-format GUIDs contain only unreserved URL characters.
+            if (raw is string text)
+                queryBuilder.Append(text.ToEscaped());
+            else if (raw is Guid guid)
+                guid.TryFormat(queryBuilder.AppendSpan(36), out _);
+            else if (raw is int number)
+                queryBuilder.Append(number);
+            else if (raw is long longNumber)
+                queryBuilder.Append(longNumber);
+            else
+                queryBuilder.Append(FormatQueryValue(raw));
         }
 
         return queryBuilder.ToString();
@@ -193,7 +204,6 @@ public static partial class ObjectReflectionExtension
 
         string text = value switch
         {
-            string stringValue => stringValue,
             bool boolValue => boolValue ? "true" : "false",
             char charValue => charValue.ToString(),
             Enum enumValue => enumValue.ToString(),
