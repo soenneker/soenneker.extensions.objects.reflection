@@ -72,6 +72,21 @@ public class ObjectReflectionExtensionTests : HostedUnitTest
         obj.LogNullPropertiesRecursivelyAsJsonViaReflection(Logger);
     }
 
+    [Test]
+    public void ToQueryStringViaCachedReflection_preserves_nullable_defaults()
+    {
+        var model = new ScalarQueryModel();
+        model.ToQueryStringViaCachedReflection().Should().Be("?count=0&enabled=false&missing=&id=00000000-0000-0000-0000-000000000000");
+    }
+
+    [Test]
+    public void ToQueryStringViaCachedReflection_preserves_escaped_text_after_growth()
+    {
+        string text = new string('漢', 300) + "🌐&+/%";
+        var model = new { Text = text, Limit = long.MinValue, Flag = true };
+        model.ToQueryStringViaCachedReflection().Should().Be($"?text={Uri.EscapeDataString(text)}&limit=-9223372036854775808&flag=true");
+    }
+
     private sealed class QueryNameModel
     {
         [JsonPropertyName("name&admin")]

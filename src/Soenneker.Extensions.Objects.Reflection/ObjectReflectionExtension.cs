@@ -25,10 +25,9 @@ public static partial class ObjectReflectionExtension
     private static readonly ConcurrentDictionary<Type, (PropertyInfo[] Props, string[] Names)> _declaredPropCache = new();
     private static readonly ConcurrentDictionary<Type, (PropertyInfo Property, string Name, string LowerName)[]> _queryNames = new();
     private static readonly ConcurrentDictionary<Type, PropertyInfo[]> _publicPropCache = new();
-    private static readonly ConcurrentDictionary<Type, QueryProperty[]> _queryPropertyCache = new();
+    private static readonly ConcurrentDictionary<Type, QueryWriter[]> _queryPropertyCache = new();
 
-    private sealed record QueryProperty(string Name, Func<object, object?> Getter, JsonIgnoreCondition IgnoreCondition, Type PropertyType,
-        object? DefaultValue);
+    private delegate void QueryWriter(object instance, ref PooledStringBuilder builder);
 
     /// <summary>
     /// Converts an object's public instance properties into a dictionary.
@@ -85,27 +84,28 @@ public static partial class ObjectReflectionExtension
             return names;
         });
 
-        using var sb = new PooledStringBuilder();
-
-        var any = false;
-
-        for (var i = 0; i < props.Length; i++)
+        var builder = new PooledStringBuilder(stackalloc char[256]);
+        try
         {
-            ref readonly var property = ref props[i];
-            object? val = property.Property.GetValue(obj);
-            if (val is null)
-                continue;
+            foreach (ref readonly var property in props.AsSpan())
+            {
+                object? val = property.Property.GetValue(obj);
+                if (val is null)
+                    continue;
 
-            sb.Append(any ? '&' : '?');
-            any = true;
+                builder.Append(builder.Length == 0 ? '?' : '&');
+                builder.Append(loweredPropertyNames ? property.LowerName : property.Name);
+                builder.Append('=');
+                if (val.ToString() is string text)
+                    AppendEscaped(ref builder, text);
+            }
 
-            sb.Append(loweredPropertyNames ? property.LowerName : property.Name);
-            sb.Append('=');
-            sb.Append(val.ToString()
-                         .ToEscaped());
+            return builder.ToString();
         }
-
-        return any ? sb.ToString() : string.Empty;
+        finally
+        {
+            builder.Dispose();
+        }
     }
 
     /// <summary>
@@ -123,42 +123,54 @@ public static partial class ObjectReflectionExtension
         if (obj is null)
             return "";
 
-        QueryProperty[] properties = _queryPropertyCache.GetOrAdd(obj.GetType(), static type => CreateQueryProperties(type));
-        using var queryBuilder = new PooledStringBuilder(properties.Length * 10);
-
-        for (var i = 0; i < properties.Length; i++)
+        QueryWriter[] properties = _queryPropertyCache.GetOrAdd(obj.GetType(), static type => CreateQueryProperties(type));
+        var builder = new PooledStringBuilder(stackalloc char[256]);
+        try
         {
-            QueryProperty property = properties[i];
-            object? raw = property.Getter(obj);
+            foreach (QueryWriter write in properties)
+                write(obj, ref builder);
 
-            if (ShouldIgnoreQueryValue(raw, property))
-                continue;
+            return builder.ToString();
+        }
+        finally
+        {
+            builder.Dispose();
+        }
+    }
 
-            queryBuilder.Append(queryBuilder.Length == 0 ? '?' : '&');
-            queryBuilder.Append(property.Name);
-            queryBuilder.Append('=');
+    private static readonly System.Buffers.SearchValues<char> _unreserved =
+        System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~");
 
-            // Invariant integers and D-format GUIDs contain only unreserved URL characters.
-            if (raw is string text)
-                queryBuilder.Append(text.ToEscaped());
-            else if (raw is Guid guid)
-                guid.TryFormat(queryBuilder.AppendSpan(36), out _);
-            else if (raw is int number)
-                queryBuilder.Append(number);
-            else if (raw is long longNumber)
-                queryBuilder.Append(longNumber);
-            else
-                queryBuilder.Append(FormatQueryValue(raw));
+    private static void AppendEscaped(ref PooledStringBuilder builder, string text)
+    {
+        if (!text.AsSpan().ContainsAnyExcept(_unreserved))
+        {
+            builder.Append(text);
+            return;
         }
 
-        return queryBuilder.ToString();
+        if (text.Length <= 4096)
+        {
+            // Each UTF-8 byte needs at most three characters when percent-encoded.
+            int capacity = System.Text.Encoding.UTF8.GetByteCount(text) * 3;
+            if (Uri.TryEscapeDataString(text, builder.AppendSpan(capacity), out int written))
+            {
+                builder.Shrink(capacity - written);
+                return;
+            }
+
+            builder.Shrink(capacity);
+        }
+
+        builder.Append(text.ToEscaped());
     }
 
     [RequiresUnreferencedCode("Inspects properties of runtime types that cannot be statically analyzed. Preserve the reflected properties when trimming.")]
-    private static QueryProperty[] CreateQueryProperties(Type type)
+    [RequiresDynamicCode("Serializing query values of runtime types may require runtime code generation.")]
+    private static QueryWriter[] CreateQueryProperties(Type type)
     {
         PropertyInfo[] properties = type.GetProperties(BindingFlags.Instance | BindingFlags.Public);
-        var result = new List<QueryProperty>(properties.Length);
+        var result = new List<QueryWriter>(properties.Length);
 
         foreach (PropertyInfo property in properties)
         {
@@ -173,26 +185,80 @@ public static partial class ObjectReflectionExtension
             ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
             UnaryExpression converted = Expression.Convert(instance, type);
             MemberExpression access = Expression.Property(converted, property);
-            UnaryExpression boxed = Expression.Convert(access, typeof(object));
-            Func<object, object?> getter = Expression.Lambda<Func<object, object?>>(boxed, instance).Compile();
-            object? defaultValue = ignoreCondition == JsonIgnoreCondition.WhenWritingDefault && property.PropertyType.IsValueType
-                ? Activator.CreateInstance(property.PropertyType)
-                : null;
-            result.Add(new QueryProperty(name.ToEscaped(), getter, ignoreCondition, property.PropertyType, defaultValue));
+            Type scalar = Nullable.GetUnderlyingType(access.Type) ?? access.Type;
+            string key = name.ToEscaped() + "=";
+            QueryWriter writer = scalar == typeof(int) ? CreateScalarWriter<int>(key, access, instance, ignoreCondition)
+                : scalar == typeof(long) ? CreateScalarWriter<long>(key, access, instance, ignoreCondition)
+                : scalar == typeof(Guid) ? CreateScalarWriter<Guid>(key, access, instance, ignoreCondition)
+                : scalar == typeof(bool) ? CreateScalarWriter<bool>(key, access, instance, ignoreCondition)
+                : CreateObjectWriter(key, access, instance, ignoreCondition);
+            result.Add(writer);
         }
 
         return result.ToArray();
     }
 
-    private static bool ShouldIgnoreQueryValue(object? value, QueryProperty property)
+    private static QueryWriter CreateScalarWriter<T>(string key, MemberExpression access, ParameterExpression instance, JsonIgnoreCondition condition)
+        where T : struct, IEquatable<T>
     {
-        if (value is null)
-            return property.IgnoreCondition is JsonIgnoreCondition.WhenWritingNull or JsonIgnoreCondition.WhenWritingDefault;
+        // A present nullable zero is distinct from the default of Nullable<T>.
+        bool skipDefault = condition == JsonIgnoreCondition.WhenWritingDefault && access.Type == typeof(T);
+        bool skipNull = condition is JsonIgnoreCondition.WhenWritingNull or JsonIgnoreCondition.WhenWritingDefault;
+        Expression body = access.Type == typeof(T) ? Expression.Convert(access, typeof(T?)) : access;
+        Func<object, T?> getter = Expression.Lambda<Func<object, T?>>(body, instance).Compile();
 
-        if (property.IgnoreCondition != JsonIgnoreCondition.WhenWritingDefault || !property.PropertyType.IsValueType)
-            return false;
+        return (object obj, ref PooledStringBuilder builder) =>
+        {
+            T? value = getter(obj);
+            if (value.HasValue ? skipDefault && value.Value.Equals(default) : skipNull)
+                return;
 
-        return value.Equals(property.DefaultValue);
+            builder.Append(builder.Length == 0 ? '?' : '&');
+            builder.Append(key);
+            if (!value.HasValue)
+                return;
+
+            T scalar = value.GetValueOrDefault();
+            if (scalar is int number)
+                builder.Append(number);
+            else if (scalar is long longNumber)
+                builder.Append(longNumber);
+            else if (scalar is Guid guid)
+                guid.TryFormat(builder.AppendSpan(36), out _);
+            else if (scalar is bool flag)
+                builder.Append(flag ? "true" : "false");
+        };
+    }
+
+    [RequiresUnreferencedCode("Inspects properties of runtime types that cannot be statically analyzed. Preserve the reflected properties when trimming.")]
+    [RequiresDynamicCode("Serializing query values of runtime types may require runtime code generation.")]
+    private static QueryWriter CreateObjectWriter(string key, MemberExpression access, ParameterExpression instance, JsonIgnoreCondition condition)
+    {
+        UnaryExpression boxed = Expression.Convert(access, typeof(object));
+        Func<object, object?> getter = Expression.Lambda<Func<object, object?>>(boxed, instance).Compile();
+        bool skipNull = condition is JsonIgnoreCondition.WhenWritingNull or JsonIgnoreCondition.WhenWritingDefault;
+        bool skipDefault = condition == JsonIgnoreCondition.WhenWritingDefault && access.Type.IsValueType;
+        object? defaultValue = skipDefault ? Activator.CreateInstance(access.Type) : null;
+
+        return (object obj, ref PooledStringBuilder builder) =>
+        {
+            object? raw = getter(obj);
+            if (raw is null ? skipNull : skipDefault && raw.Equals(defaultValue))
+                return;
+
+            builder.Append(builder.Length == 0 ? '?' : '&');
+            builder.Append(key);
+            if (raw is string text)
+                AppendEscaped(ref builder, text);
+            else if (raw is Guid guid)
+                guid.TryFormat(builder.AppendSpan(36), out _);
+            else if (raw is int number)
+                builder.Append(number);
+            else if (raw is long longNumber)
+                builder.Append(longNumber);
+            else
+                AppendEscaped(ref builder, FormatQueryValue(raw));
+        };
     }
 
     [RequiresUnreferencedCode("Inspects properties of runtime types that cannot be statically analyzed. Preserve the reflected properties when trimming.")]
@@ -212,7 +278,7 @@ public static partial class ObjectReflectionExtension
             _ => JsonSerializer.SerializeToElement(value, value.GetType()).ToString()
         };
 
-        return text.ToEscaped();
+        return text;
     }
 
     /// <summary>
